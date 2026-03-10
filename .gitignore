@@ -1,5 +1,10 @@
 # See https://help.github.com/articles/ignoring-files/ for more about ignoring files.
 
+# ⚠️ ВАЖНО: Секреты и файлы пользователей — никогда не коммитить!
+.env.local
+.env*.local
+uploads/
+
 # dependencies
 /node_modules
 /.pnp
