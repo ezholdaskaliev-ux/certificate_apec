@@ -1,36 +1,57 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# APEC PetroTechnic — проверка сертификатов
 
-## Getting Started
+Next.js + MongoDB. Публичная страница проверяет сертификат по ИИН, админка ведёт реестр.
 
-First, run the development server:
+**Вход в админку: `/dolly`** (адрес `/admin` отдаёт 404).
+
+## Админка
+
+- **Реестр** — сертификаты, разложенные по папкам. У каждого сотрудника свои папки; сертификат
+  можно переместить в любую папку, в том числе в папку другого сотрудника (кнопка «Переместить»
+  в строке или массово через отметки). Удаление папки не удаляет сертификаты — они переходят в «Без папки».
+- **Мой аккаунт** — смена своего логина и пароля (с подтверждением текущим паролем).
+- **Сотрудники** (только суперадмин) — добавление, смена пароля и роли, удаление.
+  Папки удалённого сотрудника переходят к суперадмину.
+- **Журнал** (только суперадмин) — входы, неудачные попытки, изменения реестра, папок и сотрудников (хранится 1 год).
+
+## Переменные окружения
+
+Задаются в `.env.local` (локально) и в Vercel → Settings → Environment Variables (Production).
+
+| Переменная    | Что это |
+|---------------|---------|
+| `MONGODB_URI` | Строка подключения к MongoDB Atlas |
+| `JWT_SECRET`  | Секрет подписи сессий админов, минимум 32 символа |
+| `IIN_PEPPER`  | Секрет для хэширования ИИН (HMAC), минимум 32 символа. **Должен совпадать везде и никогда не меняться**: при смене все сертификаты перестанут находиться. Храните копию в надёжном месте. |
+
+Сгенерировать секрет: `node -e "console.log(require('crypto').randomBytes(32).toString('base64url'))"`
+
+## Как хранятся данные
+
+- ИИН в базе не хранится: только HMAC-SHA256 с `IIN_PEPPER` и маска с последними 4 цифрами.
+- Старые записи (обычный SHA-256) переводятся на новый хэш автоматически при проверке
+  или все сразу командой `npm run migrate-iin`.
+- Rate limit хранится в MongoDB (коллекция `ratelimits`, записи удаляются сами по TTL).
+- Журнал действий — коллекция `auditlogs` (TTL 1 год).
+
+## Безопасность
+
+- Пароли — bcrypt (cost 12), минимум 10 символов и 3 группы символов.
+- Сессия — подписанный JWT в httpOnly-куке `__Host-dsid` (Secure, SameSite=Strict) на 8 часов.
+  Смена пароля завершает все остальные сессии; роль и логин проверяются по базе на каждом запросе.
+- Изменяющие запросы с чужого Origin отклоняются (403). Тела запросов больше 32 КБ отклоняются.
+- Лимиты: проверка ИИН — 10/мин и 100/сутки с IP; вход — 5/5 мин с IP, 10/15 мин на логин, 30/сутки с IP.
+
+## Команды
 
 ```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+npm run dev                                  # локальный сервер
+npm run build                                # продакшен-сборка
+npm run create-admin -- <логин> --super      # создать суперадмина (пароль вводится скрыто)
+npm run create-admin -- <логин>              # создать сотрудника
+npm run create-admin -- <логин> --reset      # сменить пароль и завершить его сессии (с --super — ещё и сделать суперадмином)
+npm run create-admin -- --list               # список админов
+npm run create-admin -- <логин> --delete     # удалить админа
+npm run migrate-iin -- --dry-run             # проверить миграцию старых хэшей ИИН
+npm run migrate-iin                          # выполнить миграцию
 ```
-
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
-
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.

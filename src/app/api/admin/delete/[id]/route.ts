@@ -1,47 +1,42 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import Certificate from "@/models/Certificate";
-import { getAdminSession } from "@/lib/auth";
+import { requireAdmin } from "@/lib/auth";
+import { isRateLimited, RATE_LIMITS } from "@/lib/rateLimit";
+import { audit } from "@/lib/audit";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
 
 export async function DELETE(
-    request: NextRequest,
-    { params }: { params: Promise<{ id: string }> }
+	request: NextRequest,
+	{ params }: { params: Promise<{ id: string }> }
 ) {
-    const session = await getAdminSession(request);
-    if (!session) {
-        return NextResponse.json({ error: "Не авторизован." }, { status: 401 });
-    }
+	const auth = await requireAdmin(request);
+	if ("response" in auth) return auth.response;
 
-    const { id } = await params;
+	const { id } = await params;
 
-    // Проверяем формат id (стандартный 24-символьный ObjectId для MongoDB)
-    if (!/^[a-f0-9]{24}$/.test(id)) {
-        return NextResponse.json(
-            { error: "Неверный идентификатор." },
-            { status: 400 }
-        );
-    }
+	// Стандартный 24-символьный ObjectId MongoDB
+	if (!/^[a-f0-9]{24}$/.test(id)) {
+		return NextResponse.json({ error: "Неверный идентификатор." }, { status: 400 });
+	}
 
-    try {
-        await connectDB();
+	try {
+		if (await isRateLimited(request, RATE_LIMITS.ADMIN_WRITE, auth.session.adminId)) {
+			return NextResponse.json({ error: "Слишком много запросов. Подождите минуту." }, { status: 429 });
+		}
 
-        // findByIdAndDelete сам найдет и удалит запись в один запрос.
-        // Если запись была, он её вернет, если нет - вернет null.
-        const deletedCert = await Certificate.findByIdAndDelete(id);
+		await connectDB();
+		const deleted = await Certificate.findByIdAndDelete(id);
+		if (!deleted) {
+			return NextResponse.json({ error: "Запись не найдена." }, { status: 404 });
+		}
 
-        if (!deletedCert) {
-            return NextResponse.json(
-                { error: "Запись не найдена." },
-                { status: 404 }
-            );
-        }
-
-        return NextResponse.json({ success: true });
-    } catch (error) {
-        console.error("[admin/delete] error:", error);
-        return NextResponse.json(
-            { error: "Внутренняя ошибка сервера." },
-            { status: 500 }
-        );
-    }
+		await audit(request, auth.session, "cert.delete", `№ ${deleted.certNumber}, ${deleted.fullName}`);
+		return NextResponse.json({ success: true });
+	} catch (error) {
+		console.error("[admin/delete] error:", error);
+		return NextResponse.json({ error: "Внутренняя ошибка сервера." }, { status: 500 });
+	}
 }

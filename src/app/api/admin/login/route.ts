@@ -1,74 +1,67 @@
 import { NextRequest, NextResponse } from "next/server";
+import bcrypt from "bcryptjs";
 import { connectDB } from "@/lib/mongodb";
 import Admin from "@/models/Admin";
 import { signToken, setSessionCookie } from "@/lib/auth";
 import { isRateLimited, RATE_LIMITS } from "@/lib/rateLimit";
 import { validateString } from "@/lib/sanitize";
-import bcrypt from "bcryptjs";
+import { readJsonObject } from "@/lib/api";
+import { audit } from "@/lib/audit";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/**
+ * Настоящий bcrypt-хэш (cost 12) случайной строки. Сравниваем с ним, когда логин
+ * не найден, чтобы ответ шёл столько же времени, сколько при неверном пароле,
+ * и по задержке нельзя было понять, существует ли логин.
+ */
+const DUMMY_HASH = "$2b$12$Kw6ltvliROffYtxP9IHb6uETgdBXmn463xOSgObhpZkPfE4bNHP/q";
+
+const INVALID = () =>
+	NextResponse.json({ error: "Неверный логин или пароль." }, { status: 401 });
 
 export async function POST(request: NextRequest) {
-	// Строгий rate limiting для логина (5 попыток / 5 минут)
-	if (isRateLimited(request, RATE_LIMITS.ADMIN_LOGIN)) {
-		return NextResponse.json(
-			{ error: "Слишком много попыток. Попробуйте через 5 минут." },
-			{ status: 429 }
-		);
-	}
-
-	let body: { username?: string; password?: string };
-	try {
-		body = await request.json();
-	} catch {
-		return NextResponse.json({ error: "Неверный формат запроса." }, { status: 400 });
-	}
+	const body = await readJsonObject(request);
+	if (!body) return NextResponse.json({ error: "Неверный формат запроса." }, { status: 400 });
 
 	const { username, password } = body;
-
 	if (!validateString(username, 100) || !validateString(password, 200)) {
-		return NextResponse.json(
-			{ error: "Введите логин и пароль." },
-			{ status: 400 }
-		);
+		return NextResponse.json({ error: "Введите логин и пароль." }, { status: 400 });
 	}
+	const login = username.toLowerCase().trim();
 
 	try {
+		// Лимит по IP и отдельно по логину (защита от перебора с разных адресов)
+		const [byIp, byUser, byDay] = await Promise.all([
+			isRateLimited(request, RATE_LIMITS.ADMIN_LOGIN),
+			isRateLimited(request, RATE_LIMITS.ADMIN_LOGIN_USER, `user:${login}`),
+			isRateLimited(request, RATE_LIMITS.ADMIN_LOGIN_DAY),
+		]);
+		if (byIp || byUser || byDay) {
+			await audit(request, { adminId: null, username: login }, "login.blocked", "превышен лимит попыток");
+			return NextResponse.json(
+				{ error: "Слишком много попыток входа. Попробуйте через 15 минут." },
+				{ status: 429 }
+			);
+		}
+
 		await connectDB();
+		const admin = await Admin.findOne({ username: login });
 
-		const admin = await Admin.findOne({
-			username: username.toLowerCase().trim(),
-		});
-
-		// Расплывчатое сообщение — не говорим что именно не то (логин или пароль)
-		if (!admin) {
-			// Имитируем задержку bcrypt даже если пользователь не найден (timing attack protection)
-			await bcrypt.compare(password, "$2b$12$notarealhashbutneedstobe.valid.");
-			return NextResponse.json(
-				{ error: "Неверные учётные данные." },
-				{ status: 401 }
-			);
+		const isValid = await bcrypt.compare(password, admin?.passwordHash ?? DUMMY_HASH);
+		if (!admin || !isValid) {
+			await audit(request, { adminId: null, username: login }, "login.fail", admin ? "неверный пароль" : "нет такого логина");
+			return INVALID();
 		}
+		await audit(request, { adminId: admin._id.toString(), username: admin.username }, "login.success");
 
-		const isValid = await bcrypt.compare(password, admin.passwordHash);
-		if (!isValid) {
-			return NextResponse.json(
-				{ error: "Неверные учётные данные." },
-				{ status: 401 }
-			);
-		}
-
-		const token = await signToken({
-			adminId: admin._id.toString(),
-			username: admin.username,
-		});
-
+		const token = await signToken({ adminId: admin._id.toString(), username: admin.username });
 		const response = NextResponse.json({ success: true });
 		setSessionCookie(response, token);
 		return response;
 	} catch (error) {
 		console.error("[admin/login] error:", error);
-		return NextResponse.json(
-			{ error: "Внутренняя ошибка сервера." },
-			{ status: 500 }
-		);
+		return NextResponse.json({ error: "Внутренняя ошибка сервера." }, { status: 500 });
 	}
 }

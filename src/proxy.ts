@@ -1,33 +1,31 @@
 import { NextRequest, NextResponse } from "next/server";
-import { verifyToken } from "@/lib/auth";
+import { verifyToken, clearSessionCookie, COOKIE_NAME } from "@/lib/auth";
 
 /**
- * Middleware для защиты маршрутов /admin/dashboard.
- * Если пользователь не авторизован — редирект на /admin (страницу входа).
+ * Страницы админки живут по адресу /dolly.
+ * - Без валидной сессии внутренние страницы перенаправляют на вход (/dolly).
+ * - С валидной сессией страница входа сразу открывает реестр.
+ * Это только удобство интерфейса: настоящая проверка прав (с базой) выполняется
+ * в каждом API-роуте через requireAdmin().
  */
 export async function proxy(request: NextRequest) {
-	const { pathname } = request.nextUrl;
+	const token = request.cookies.get(COOKIE_NAME)?.value;
+	const payload = token ? await verifyToken(token) : null;
+	const isLoginPage = request.nextUrl.pathname === "/dolly";
 
-	// Защищаем только dashboard (не страницу логина)
-	if (pathname.startsWith("/admin/dashboard")) {
-		const token = request.cookies.get("admin_session")?.value;
+	if (isLoginPage) {
+		return payload ? NextResponse.redirect(new URL("/dolly/dashboard", request.url)) : NextResponse.next();
+	}
 
-		if (!token) {
-			return NextResponse.redirect(new URL("/admin", request.url));
-		}
-
-		const payload = await verifyToken(token);
-		if (!payload) {
-			const response = NextResponse.redirect(new URL("/admin", request.url));
-			// Чистим невалидную куку
-			response.cookies.set("admin_session", "", { maxAge: 0 });
-			return response;
-		}
+	if (!payload) {
+		const response = NextResponse.redirect(new URL("/dolly", request.url));
+		if (token) clearSessionCookie(response);
+		return response;
 	}
 
 	return NextResponse.next();
 }
 
 export const config = {
-	matcher: ["/admin/dashboard", "/admin/dashboard/:path*"],
+	matcher: ["/dolly", "/dolly/dashboard/:path*", "/dolly/account/:path*", "/dolly/users/:path*", "/dolly/log/:path*"],
 };

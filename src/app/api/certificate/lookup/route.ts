@@ -2,67 +2,78 @@ import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import Certificate from "@/models/Certificate";
 import { validateIIN, sanitizeIIN } from "@/lib/sanitize";
-import { hashIIN } from "@/lib/hash";
+import { hashIIN, legacyHashIIN } from "@/lib/hash";
 import { isRateLimited, RATE_LIMITS } from "@/lib/rateLimit";
+import { readJsonObject } from "@/lib/api";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+interface CertDoc {
+	_id: { toString(): string };
+	fullName: string;
+	certNumber: string;
+	issueDate: Date;
+}
 
 export async function POST(request: NextRequest) {
-    // Rate limiting
-    if (isRateLimited(request, RATE_LIMITS.LOOKUP)) {
-        return NextResponse.json(
-            { error: "Слишком много запросов. Попробуйте позже." },
-            { status: 429 }
-        );
-    }
+	const body = await readJsonObject(request);
+	if (!body) return NextResponse.json({ error: "Неверный формат запроса." }, { status: 400 });
 
-    let body: { iin?: string };
-    try {
-        body = await request.json();
-    } catch {
-        return NextResponse.json({ error: "Неверный формат запроса." }, { status: 400 });
-    }
+	const iin = sanitizeIIN(body?.iin);
+	if (!validateIIN(iin)) {
+		return NextResponse.json({ error: "Неверный формат ИИН. Введите 12 цифр." }, { status: 400 });
+	}
 
-    const rawIIN = sanitizeIIN(body.iin ?? "");
+	try {
+		const [perMinute, perDay] = await Promise.all([
+			isRateLimited(request, RATE_LIMITS.LOOKUP),
+			isRateLimited(request, RATE_LIMITS.LOOKUP_DAY),
+		]);
+		if (perMinute || perDay) {
+			return NextResponse.json(
+				{ error: "Слишком много запросов. Попробуйте позже." },
+				{ status: 429 }
+			);
+		}
 
-    // Валидация ИИН (12 цифр)
-    if (!validateIIN(rawIIN)) {
-        return NextResponse.json(
-            { error: "Неверный формат ИИН. Введите 12 цифр." },
-            { status: 400 }
-        );
-    }
+		await connectDB();
 
-    try {
-        await connectDB();
+		const iinHash = hashIIN(iin);
+		const legacyHash = legacyHashIIN(iin);
 
-        const iinHash = hashIIN(rawIIN);
+		// Ищем и по новому (HMAC), и по старому (SHA-256) хэшу
+		const certificates = await Certificate.find({ iinHash: { $in: [iinHash, legacyHash] } })
+			.select("_id fullName certNumber issueDate")
+			.sort({ issueDate: -1 })
+			.lean<CertDoc[]>();
 
-        // Ищем все сертификаты по хэшу ИИН, но запрашиваем НОВЫЕ текстовые поля
-        const certificates = await Certificate.find({ iinHash })
-            .select("_id fullName certNumber issueDate createdAt")
-            .lean();
+		// Переводим найденные старые записи на новый хэш
+		await Certificate.updateMany(
+			{ iinHash: legacyHash },
+			{ $set: { iinHash, hashVersion: 2 } }
+		);
 
-        if (!certificates || certificates.length === 0) {
-            // Специально пишем расплывчатое сообщение чтобы не раскрывать информацию
-            return NextResponse.json(
-                { error: "Сертификаты не найдены. Обратитесь к администратору." },
-                { status: 404 }
-            );
-        }
+		if (certificates.length === 0) {
+			return NextResponse.json(
+				{ error: "Сертификаты по этому ИИН не найдены. Если вы уверены, что проходили обучение, обратитесь в учебный центр." },
+				{ status: 404 }
+			);
+		}
 
-        // Возвращаем только публичные метаданные (без хэшей)
-        const result = certificates.map((c: any) => ({
-            id: c._id.toString(),
-            fullName: c.fullName,
-            certNumber: c.certNumber,
-            issueDate: c.issueDate,
-        }));
+		const result = certificates.map((c) => ({
+			id: c._id.toString(),
+			fullName: c.fullName,
+			certNumber: c.certNumber,
+			issueDate: c.issueDate,
+		}));
 
-        return NextResponse.json({ certificates: result });
-    } catch (error) {
-        console.error("[lookup] DB error:", error);
-        return NextResponse.json(
-            { error: "Внутренняя ошибка сервера." },
-            { status: 500 }
-        );
-    }
+		return NextResponse.json(
+			{ certificates: result },
+			{ headers: { "Cache-Control": "no-store" } }
+		);
+	} catch (error) {
+		console.error("[lookup] error:", error);
+		return NextResponse.json({ error: "Внутренняя ошибка сервера." }, { status: 500 });
+	}
 }

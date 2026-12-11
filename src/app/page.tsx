@@ -1,35 +1,45 @@
 "use client";
 
-import { useState, useRef } from "react";
+import { useRef, useState } from "react";
 
-// НОВЫЙ ВАРИАНТ
 interface Certificate {
   id: string;
   fullName: string;
   certNumber: string;
-  issueDate: string; // или Date, если у тебя там объект даты
+  issueDate: string;
 }
 
-export default function UserPage() {
+// Структура ИИН: дата рождения (6) · век и пол (1) · номер (4) · контрольная цифра (1)
+const IIN_GROUPS = [
+  { start: 0, size: 6 },
+  { start: 6, size: 1 },
+  { start: 7, size: 4 },
+  { start: 11, size: 1 },
+];
+
+function formatDate(value: string) {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return value;
+  return date.toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" });
+}
+
+export default function CheckPage() {
   const [iin, setIIN] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [certificates, setCertificates] = useState<Certificate[] | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
 
-  const handleIINChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    // Пропускаем только цифры, макс 12 символов
-    const digits = e.target.value.replace(/\D/g, "").slice(0, 12);
-    setIIN(digits);
-    if (error) setError("");
-    if (certificates) setCertificates(null);
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    setIIN(e.target.value.replace(/\D/g, "").slice(0, 12));
+    setError("");
+    setCertificates(null);
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-
     if (iin.length !== 12) {
-      setError("ИИН должен содержать ровно 12 цифр.");
+      setError("ИИН состоит из 12 цифр. Проверьте номер.");
       inputRef.current?.focus();
       return;
     }
@@ -44,164 +54,106 @@ export default function UserPage() {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ iin }),
       });
-
-      const data = await res.json();
-
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        setError(data.error || "Произошла ошибка. Попробуйте позже.");
+        setError(data.error || "Не удалось выполнить проверку. Попробуйте позже.");
         return;
       }
-
       setCertificates(data.certificates);
     } catch {
-      setError("Ошибка соединения. Проверьте подключение к интернету.");
+      setError("Нет соединения с сервером. Проверьте интернет и повторите.");
     } finally {
       setLoading(false);
     }
   };
 
-  const handleDownload = async (certId: string, certName: string) => {
-    try {
-      const res = await fetch(`/api/certificate/download/${certId}`);
-      if (!res.ok) {
-        setError("Не удалось скачать файл. Попробуйте позже.");
-        return;
-      }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement("a");
-      a.href = url;
-      a.download = certName;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      URL.revokeObjectURL(url);
-    } catch {
-      setError("Ошибка при скачивании файла.");
-    }
-  };
-
-  const formatDate = (dateStr: string) => {
-    try {
-      return new Date(dateStr).toLocaleDateString("ru-KZ", {
-        day: "numeric",
-        month: "long",
-        year: "numeric",
-      });
-    } catch {
-      return dateStr;
-    }
-  };
+  const groups = IIN_GROUPS.map(({ start, size }) =>
+    Array.from({ length: size }, (_, i) => start + i < iin.length)
+  );
 
   return (
-    <div className="user-page">
-      {/* Бейдж */}
-      <div className="user-badge">
-        <span className="user-badge-dot" />
-        Официальный портал APEC PetroTechnic
-      </div>
+    <div className="check">
+      <section className="check-intro">
+        <h1 className="check-title">Проверка сертификата</h1>
+        <p className="check-lead">
+          Введите ИИН владельца, чтобы увидеть сертификаты, выданные учебным центром
+          APEC PetroTechnic, их номера и даты выдачи.
+        </p>
+      </section>
 
-      {/* Заголовок */}
-      <h1 className="user-title">
-        Проверьте ваш<br />сертификат
-      </h1>
-
-      <p className="user-subtitle">
-        Введите ваш ИИН и проверьте ваш сертификат на действительность
-      </p>
-
-      {/* Карточка с формой */}
-      <div className="user-card">
-        <form onSubmit={handleSubmit} noValidate>
-          <label className="form-label" htmlFor="iin-input">
-            Ваш ИИН
-          </label>
-
-          <div className="form-input-wrap">
-            <input
-              ref={inputRef}
-              id="iin-input"
-              type="text"
-              inputMode="numeric"
-              autoComplete="off"
-              spellCheck={false}
-              className="form-input"
-              placeholder="000000000000"
-              value={iin}
-              onChange={handleIINChange}
-              disabled={loading}
-              maxLength={12}
-              aria-label="Введите ИИН"
-              aria-describedby="iin-hint"
-            />
-            <span className="form-input-counter">{iin.length}/12</span>
-          </div>
-
-          <button
-            id="lookup-btn"
-            type="submit"
-            className="btn-primary"
-            disabled={loading || iin.length !== 12}
-            aria-busy={loading}
-          >
-            <span className="btn-primary-shimmer" />
-            {loading ? (
-              <><span className="spinner" aria-hidden="true" />Поиск...</>
-            ) : (
-              "Проверить сертификат"
-            )}
-          </button>
-
-          <p id="iin-hint" className="form-hint">
-            ИИН — 12-значный номер из вашего удостоверения личности
-          </p>
-        </form>
-
-        {/* Ошибка */}
-        {error && (
-          <div className="status-error" role="alert">
-            <span className="status-error-icon" aria-hidden="true">⚠</span>
-            <span className="status-error-text">{error}</span>
-          </div>
-        )}
-
-        {/* Результаты */}
-        {certificates !== null && certificates.length > 0 && (
-          <div className="status-success" role="region" aria-label="Найденные сертификаты">
-            <p className="cert-list-title">
-              Найдено {certificates.length === 1 ? "сертификатов: 1" : `сертификатов: ${certificates.length}`}
-            </p>
-            
-            <div style={{ display: "flex", flexDirection: "column", gap: "12px", marginTop: "16px" }}>
-              {certificates.map((cert) => (
-                <div key={cert.id} className="cert-item" style={{ cursor: "default", alignItems: "flex-start" }}>
-                  <div className="cert-item-info" style={{ width: "100%" }}>
-                    
-                    {/* Номер сертификата */}
-                    <div className="cert-item-name" style={{ fontSize: "1.1rem", marginBottom: "8px" }}>
-                      Сертификат № {cert.certNumber}
-                    </div>
-                    
-                    {/* Данные владельца */}
-                    <div style={{ fontSize: "15px", lineHeight: "1.5" }}>
-                      <div>
-                        <span style={{ color: "var(--text-muted, #666)" }}>ФИО: </span>
-                        <strong>{cert.fullName}</strong>
-                      </div>
-                      <div>
-                        <span style={{ color: "var(--text-muted, #666)" }}>Дата получения: </span>
-                        <span>{formatDate(cert.issueDate)}</span>
-                      </div>
-                    </div>
-
-                  </div>
-                </div>
+      <form className="check-form" onSubmit={handleSubmit} noValidate>
+        <label className="field-label" htmlFor="iin-input">ИИН</label>
+        <input
+          ref={inputRef}
+          id="iin-input"
+          className="iin-input"
+          type="text"
+          inputMode="numeric"
+          autoComplete="off"
+          spellCheck={false}
+          placeholder="000000000000"
+          value={iin}
+          onChange={handleChange}
+          disabled={loading}
+          maxLength={12}
+          aria-describedby="iin-hint"
+          aria-invalid={Boolean(error)}
+        />
+        <div className="iin-meter" aria-hidden="true">
+          {groups.map((cells, gi) => (
+            <span className="iin-meter-group" key={gi}>
+              {cells.map((filled, ci) => (
+                <span key={ci} className={filled ? "iin-meter-cell is-filled" : "iin-meter-cell"} />
               ))}
-            </div>
+            </span>
+          ))}
+        </div>
+        <p id="iin-hint" className="field-hint">
+          12 цифр, как в удостоверении личности. Введено: {iin.length} из 12
+        </p>
 
-          </div>
+        <button type="submit" className="btn btn-primary btn-lg" disabled={loading || iin.length !== 12}>
+          {loading ? <><span className="spinner" aria-hidden="true" />Проверяем…</> : "Проверить"}
+        </button>
+      </form>
+
+      <div aria-live="polite">
+        {error && (
+          <div className="notice notice-error" role="alert">{error}</div>
         )}
 
+        {certificates && certificates.length > 0 && (
+          <section className="results">
+            <h2 className="results-title">
+              {certificates.length === 1 ? "Найден 1 сертификат" : `Найдено сертификатов: ${certificates.length}`}
+            </h2>
+            <ul className="cert-list">
+              {certificates.map((cert) => (
+                <li key={cert.id} className="cert">
+                  <div className="cert-head">
+                    <span className="cert-number">№ {cert.certNumber}</span>
+                    <span className="cert-status">
+                      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+                        <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                      </svg>
+                      Подтверждён
+                    </span>
+                  </div>
+                  <dl className="cert-data">
+                    <div>
+                      <dt>Владелец</dt>
+                      <dd>{cert.fullName}</dd>
+                    </div>
+                    <div>
+                      <dt>Дата выдачи</dt>
+                      <dd>{formatDate(cert.issueDate)}</dd>
+                    </div>
+                  </dl>
+                </li>
+              ))}
+            </ul>
+          </section>
+        )}
       </div>
     </div>
   );

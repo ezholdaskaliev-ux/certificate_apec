@@ -1,42 +1,71 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Types } from "mongoose";
 import { connectDB } from "@/lib/mongodb";
 import Certificate from "@/models/Certificate";
-import { getAdminSession } from "@/lib/auth";
+import Folder from "@/models/Folder";
+import Admin from "@/models/Admin";
+import { requireAdmin } from "@/lib/auth";
+import { serverError } from "@/lib/api";
 
+export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
+interface CertDoc {
+	_id: Types.ObjectId;
+	fullName: string;
+	certNumber: string;
+	maskedIIN: string;
+	issueDate: Date;
+	createdAt: Date;
+	folderId?: Types.ObjectId | null;
+}
+
+interface FolderDoc {
+	_id: Types.ObjectId;
+	name: string;
+	ownerId: Types.ObjectId;
+}
+
+interface AdminDoc {
+	_id: Types.ObjectId;
+	username: string;
+}
+
+/** Всё, что нужно реестру: кто я, сотрудники, папки и сертификаты */
 export async function GET(request: NextRequest) {
-    const session = await getAdminSession(request);
-    if (!session) {
-        return NextResponse.json({ error: "Не авторизован." }, { status: 401 });
-    }
+	const auth = await requireAdmin(request);
+	if ("response" in auth) return auth.response;
 
-    try {
-        await connectDB();
+	try {
+		await connectDB();
 
-        // 1. Выбираем из базы только нужные нам текстовые поля
-        // Если в твоей схеме MongoDB дата добавления записи называется uploadedAt, 
-        // можешь поменять createdAt обратно на uploadedAt в сортировке и селекте.
-        const certs = await Certificate.find()
-            .select("_id fullName certNumber maskedIIN issueDate createdAt")
-            .sort({ createdAt: -1 }) 
-            .lean();
+		const [certs, folders, admins] = await Promise.all([
+			Certificate.find()
+				.select("_id fullName certNumber maskedIIN issueDate createdAt folderId")
+				.sort({ createdAt: -1 })
+				.lean<CertDoc[]>(),
+			Folder.find().select("_id name ownerId").sort({ name: 1 }).collation({ locale: "ru" }).lean<FolderDoc[]>(),
+			Admin.find().select("_id username").sort({ username: 1 }).lean<AdminDoc[]>(),
+		]);
 
-        // 2. Формируем массив объектов для фронтенда
-        const result = certs.map((c: any) => ({
-            id: c._id.toString(),
-            fullName: c.fullName,
-            certNumber: c.certNumber,
-            maskedIIN: c.maskedIIN,
-            issueDate: c.issueDate,
-        }));
-
-        return NextResponse.json({ certificates: result });
-    } catch (error) {
-        console.error("[admin/list] error:", error);
-        return NextResponse.json(
-            { error: "Внутренняя ошибка сервера." },
-            { status: 500 }
-        );
-    }
+		return NextResponse.json(
+			{
+				me: { id: auth.session.adminId, username: auth.session.username, role: auth.session.role },
+				admins: admins.map((a) => ({ id: a._id.toString(), username: a.username })),
+				folders: folders.map((f) => ({ id: f._id.toString(), name: f.name, ownerId: f.ownerId.toString() })),
+				certificates: certs.map((c) => ({
+					id: c._id.toString(),
+					fullName: c.fullName,
+					certNumber: c.certNumber,
+					maskedIIN: c.maskedIIN,
+					issueDate: c.issueDate,
+					createdAt: c.createdAt,
+					folderId: c.folderId ? c.folderId.toString() : null,
+				})),
+			},
+			{ headers: { "Cache-Control": "no-store" } }
+		);
+	} catch (error) {
+		return serverError("admin/list", error);
+	}
 }
