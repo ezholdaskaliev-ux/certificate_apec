@@ -12,6 +12,8 @@ interface Props {
 	currentFolderId?: string | null;
 	groups: FolderGroup[];
 	counts: Map<string | null, number>;
+	/** Можно ли перемещать в общую папку (только суперадмин) */
+	allowRoot: boolean;
 	busy: boolean;
 	error: string;
 	onMove: (folderId: string | null) => void;
@@ -21,7 +23,7 @@ interface Props {
 const ROOT = "__root__";
 
 /** Окно выбора папки для перемещения. Папки разделены на «Мои» и по сотрудникам. */
-export default function MoveDialog({ count, subject, currentFolderId, groups, counts, busy, error, onMove, onClose }: Props) {
+export default function MoveDialog({ count, subject, currentFolderId, groups, counts, allowRoot, busy, error, onMove, onClose }: Props) {
 	const dialogRef = useRef<HTMLDialogElement>(null);
 	const [target, setTarget] = useState<string | null>(null);
 	const [query, setQuery] = useState("");
@@ -104,8 +106,8 @@ export default function MoveDialog({ count, subject, currentFolderId, groups, co
 			)}
 
 			<div className="dialog-body">
-				{!q && (
-					<ul className="move-list">{option(null, "Без папки", undefined)}</ul>
+				{!q && allowRoot && (
+					<ul className="move-list">{option(null, "Общая папка", undefined)}</ul>
 				)}
 
 				{visibleGroups.map((group) => (
@@ -121,7 +123,9 @@ export default function MoveDialog({ count, subject, currentFolderId, groups, co
 							)}
 						</h3>
 						{group.folders.length === 0 ? (
-							<p className="move-empty">У вас пока нет папок. Создайте папку в списке слева.</p>
+							<p className="move-empty">
+								{allowRoot ? "У вас пока нет папок." : "Других ваших папок нет."} Создайте папку в списке слева.
+							</p>
 						) : (
 							<ul className="move-list">
 								{group.folders.map((f) => option(f.id, f.name))}

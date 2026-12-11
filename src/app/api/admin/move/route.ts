@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import Certificate from "@/models/Certificate";
-import Folder from "@/models/Folder";
+import { checkTargetFolder, countInaccessible } from "@/lib/access";
 import { requireAdmin } from "@/lib/auth";
 import { isRateLimited, RATE_LIMITS } from "@/lib/rateLimit";
 import { isObjectId } from "@/lib/sanitize";
@@ -14,7 +14,9 @@ export const dynamic = "force-dynamic";
 const MAX_IDS = 500;
 
 /**
- * Переместить сертификаты в папку (любого сотрудника) или в «Без папки» (folderId: null).
+ * Переместить сертификаты в папку или в общую папку (folderId: null).
+ * Сотрудник может перемещать только свои сертификаты и только в свои папки;
+ * суперадмин — любые и куда угодно.
  * Тело: { ids: string[], folderId: string | null }
  */
 export async function POST(request: NextRequest) {
@@ -38,16 +40,18 @@ export async function POST(request: NextRequest) {
 		}
 		await connectDB();
 
-		const folder = folderId ? await Folder.findById(folderId).select("name").lean<{ name: string } | null>() : null;
-		if (folderId && !folder) {
-			return jsonError("Папка не найдена. Возможно, её удалили — обновите страницу.", 404);
+		const uniqueIds = [...new Set(ids as string[])];
+		const target = await checkTargetFolder(auth.session, folderId);
+		if ("error" in target) return jsonError(target.error, target.status);
+		if ((await countInaccessible(auth.session, uniqueIds)) > 0) {
+			return jsonError("Часть сертификатов недоступна. Обновите страницу.", 403);
 		}
 
 		const result = await Certificate.updateMany(
-			{ _id: { $in: [...new Set(ids)] } },
+			{ _id: { $in: uniqueIds } },
 			{ $set: { folderId } }
 		);
-		await audit(request, auth.session, "cert.move", `${result.modifiedCount} шт. → ${folder ? `«${folder.name}»` : "«Без папки»"}`);
+		await audit(request, auth.session, "cert.move", `${result.modifiedCount} шт. → ${target.name ? `«${target.name}»` : "общая папка"}`);
 		return NextResponse.json({ success: true, moved: result.modifiedCount, folderId });
 	} catch (error) {
 		return serverError("admin/move", error);

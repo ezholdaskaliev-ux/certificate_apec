@@ -7,7 +7,7 @@ export interface ICertificate extends Document {
 	fullName: string;      // ФИО
 	certNumber: string;    // Номер сертификата
 	issueDate: Date;       // Дата выдачи
-	folderId: Types.ObjectId | null;    // Папка (null — «Без папки»)
+	folderId: Types.ObjectId | null;    // Папка (null — общая папка, её видит только суперадмин)
 	createdBy?: Types.ObjectId;         // Кто добавил запись
 	createdAt: Date;       // Дата добавления записи
 }

@@ -6,6 +6,7 @@ import Folder from "@/models/Folder";
 import Admin from "@/models/Admin";
 import { requireAdmin } from "@/lib/auth";
 import { serverError } from "@/lib/api";
+import { isSuper, visibleCertificatesFilter, visibleFoldersFilter } from "@/lib/access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -31,7 +32,10 @@ interface AdminDoc {
 	username: string;
 }
 
-/** Всё, что нужно реестру: кто я, сотрудники, папки и сертификаты */
+/**
+ * Всё, что нужно реестру: кто я, сотрудники, папки и сертификаты.
+ * Суперадмин получает всё, сотрудник — только свои папки и сертификаты в них.
+ */
 export async function GET(request: NextRequest) {
 	const auth = await requireAdmin(request);
 	if ("response" in auth) return auth.response;
@@ -39,13 +43,18 @@ export async function GET(request: NextRequest) {
 	try {
 		await connectDB();
 
+		const session = auth.session;
+		const [certFilter, folderFilter] = [await visibleCertificatesFilter(session), visibleFoldersFilter(session)];
 		const [certs, folders, admins] = await Promise.all([
-			Certificate.find()
+			Certificate.find(certFilter)
 				.select("_id fullName certNumber maskedIIN issueDate createdAt folderId")
 				.sort({ createdAt: -1 })
 				.lean<CertDoc[]>(),
-			Folder.find().select("_id name ownerId").sort({ name: 1 }).collation({ locale: "ru" }).lean<FolderDoc[]>(),
-			Admin.find().select("_id username").sort({ username: 1 }).lean<AdminDoc[]>(),
+			Folder.find(folderFilter).select("_id name ownerId").sort({ name: 1 }).collation({ locale: "ru" }).lean<FolderDoc[]>(),
+			Admin.find(isSuper(session) ? {} : { _id: session.adminId })
+				.select("_id username")
+				.sort({ username: 1 })
+				.lean<AdminDoc[]>(),
 		]);
 
 		return NextResponse.json(

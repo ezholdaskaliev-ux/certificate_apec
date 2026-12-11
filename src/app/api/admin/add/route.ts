@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { connectDB } from "@/lib/mongodb";
 import Certificate from "@/models/Certificate";
-import Folder from "@/models/Folder";
+import { checkTargetFolder } from "@/lib/access";
 import { requireAdmin } from "@/lib/auth";
 import { isRateLimited, RATE_LIMITS } from "@/lib/rateLimit";
 import {
@@ -69,9 +69,8 @@ export async function POST(request: NextRequest) {
 
 		await connectDB();
 
-		if (folderId && !(await Folder.exists({ _id: folderId }))) {
-			return NextResponse.json({ error: "Папка не найдена. Обновите страницу." }, { status: 404 });
-		}
+		const target = await checkTargetFolder(auth.session, folderId);
+		if ("error" in target) return NextResponse.json({ error: target.error }, { status: target.status });
 
 		const duplicate = await Certificate.exists({ certNumber });
 		if (duplicate) {

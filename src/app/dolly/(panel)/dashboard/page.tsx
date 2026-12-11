@@ -16,7 +16,7 @@ interface Certificate {
 	folderId: string | null;
 }
 
-/** Что открыто слева: все сертификаты, «Без папки» или конкретная папка */
+/** Что открыто слева: все сертификаты, общая папка (только суперадмин) или конкретная папка */
 type View = "all" | "root" | string;
 
 const PAGE_SIZE = 100;
@@ -134,6 +134,9 @@ export default function RegistryPage() {
 	const folderById = useMemo(() => new Map(folders.map((f) => [f.id, f])), [folders]);
 	const adminName = useMemo(() => new Map(admins.map((a) => [a.id, a.username])), [admins]);
 	const groups = useMemo(() => (me ? groupFolders(folders, admins, me.id) : []), [folders, admins, me]);
+	// Суперадмин видит общую папку и папки всех; сотрудник — только свои папки
+	const isSuper = me?.role === "superadmin";
+	const myFolders = groups[0]?.folders ?? [];
 
 	const counts = useMemo(() => {
 		const map = new Map<string | null, number>();
@@ -142,7 +145,8 @@ export default function RegistryPage() {
 	}, [certs]);
 
 	// Если открытую папку удалили — возвращаемся ко всем сертификатам
-	const activeView: View = view !== "all" && view !== "root" && !folderById.has(view) ? "all" : view;
+	const activeView: View =
+		(view === "root" && !isSuper) || (view !== "all" && view !== "root" && !folderById.has(view)) ? "all" : view;
 	const activeFolder = activeView !== "all" && activeView !== "root" ? folderById.get(activeView) ?? null : null;
 	const canEditFolder = Boolean(activeFolder && me && (me.role === "superadmin" || activeFolder.ownerId === me.id));
 
@@ -164,17 +168,25 @@ export default function RegistryPage() {
 	const allShownSelected = shown.length > 0 && shown.every((c) => selected.has(c.id));
 
 	const folderLabel = (folderId: string | null) => {
-		if (!folderId) return { name: "Без папки", owner: null as string | null };
+		if (!folderId) return { name: "Общая папка", owner: null as string | null };
 		const folder = folderById.get(folderId);
 		if (!folder) return { name: "—", owner: null };
 		return { name: folder.name, owner: folder.ownerId === me?.id ? null : adminName.get(folder.ownerId) ?? null };
 	};
 
 	const viewTitle =
-		activeView === "all" ? "Все сертификаты" : activeView === "root" ? "Без папки" : activeFolder?.name ?? "";
+		activeView === "all"
+			? isSuper
+				? "Все сертификаты"
+				: "Все мои сертификаты"
+			: activeView === "root"
+				? "Общая папка"
+				: activeFolder?.name ?? "";
 	const viewOwner = activeFolder && activeFolder.ownerId !== me?.id ? adminName.get(activeFolder.ownerId) : null;
 
-	const effectiveAddFolder = addFolder ?? (activeFolder ? activeFolder.id : "");
+	// Сотруднику общая папка недоступна: по умолчанию кладём в открытую или первую свою папку
+	const effectiveAddFolder = addFolder ?? (activeFolder ? activeFolder.id : isSuper ? "" : myFolders[0]?.id ?? "");
+	const cannotAdd = !isSuper && !effectiveAddFolder;
 
 	// ---------- Действия ----------
 
@@ -230,7 +242,7 @@ export default function RegistryPage() {
 		const target = folderLabel(folderId);
 		setNotice(
 			`${ids.size === 1 ? "Сертификат перемещён" : `Перемещено: ${ids.size}`} → ${
-				folderId ? `«${target.name}»${target.owner ? ` (${target.owner})` : ""}` : "«Без папки»"
+				folderId ? `«${target.name}»${target.owner ? ` (${target.owner})` : ""}` : "«Общая папка»"
 			}`
 		);
 		setMoveIds(null);
@@ -308,8 +320,12 @@ export default function RegistryPage() {
 		const removedId = activeFolder.id;
 		setCerts((prev) => prev.map((c) => (c.folderId === removedId ? { ...c, folderId: null } : c)));
 		setFolders((prev) => prev.filter((f) => f.id !== removedId));
-		openView("root");
-		setNotice(`Папка «${activeFolder.name}» удалена. Сертификаты из неё теперь в «Без папки».`);
+		openView(isSuper ? "root" : "all");
+		setNotice(
+			isSuper
+				? `Папка «${activeFolder.name}» удалена. Сертификаты из неё теперь в общей папке.`
+				: `Папка «${activeFolder.name}» удалена. Сертификаты из неё переданы в общую папку суперадминистратору.`
+		);
 	};
 
 	const handleSubmit = async (e: React.FormEvent) => {
@@ -320,6 +336,7 @@ export default function RegistryPage() {
 		if (!fullName.trim()) return setFormError("Укажите ФИО владельца.");
 		if (!certNumber.trim()) return setFormError("Укажите номер сертификата.");
 		if (!issueDate) return setFormError("Укажите дату выдачи.");
+		if (cannotAdd) return setFormError("Сначала создайте папку кнопкой + слева.");
 
 		setSubmitting(true);
 		const result = await api<{ certificate: Certificate }>("/api/admin/add", {
@@ -374,8 +391,8 @@ export default function RegistryPage() {
 		<div className="registry">
 			<aside className="folders" aria-label="Папки">
 				<ul className="nav-list">
-					{navItem("all", "Все сертификаты", <StackIcon />, certs.length)}
-					{navItem("root", "Без папки", <InboxIcon />, counts.get(null) ?? 0)}
+					{navItem("all", isSuper ? "Все сертификаты" : "Все мои сертификаты", <StackIcon />, certs.length)}
+					{isSuper && navItem("root", "Общая папка", <InboxIcon />, counts.get(null) ?? 0)}
 				</ul>
 
 				{groups.map((group, index) => (
@@ -525,7 +542,8 @@ export default function RegistryPage() {
 								onChange={(e) => setAddFolder(e.target.value)}
 								disabled={submitting}
 							>
-								<option value="">Без папки</option>
+								{isSuper && <option value="">Общая папка</option>}
+								{cannotAdd && <option value="">Сначала создайте папку</option>}
 								{groups.map((g) =>
 									g.folders.length ? (
 										<optgroup key={g.key} label={g.mine ? "Мои папки" : `Папки сотрудника ${g.title}`}>
@@ -580,8 +598,10 @@ export default function RegistryPage() {
 											: activeFolder
 												? "Ваша папка"
 												: activeView === "root"
-													? "Сертификаты, которые ещё не разложены по папкам"
-													: "Все записи реестра"}
+													? "Сертификаты без папки — видны только суперадминистратору"
+													: isSuper
+														? "Все записи реестра"
+														: "Сертификаты из всех ваших папок"}
 										{" — "}
 										{filtered.length} {plural(filtered.length, "запись", "записи", "записей")}
 									</p>
@@ -593,7 +613,11 @@ export default function RegistryPage() {
 							<div className="table-head-actions">
 								{confirmFolderDelete ? (
 									<span className="confirm">
-										<span className="confirm-text">Удалить папку? Сертификаты перейдут в «Без папки».</span>
+										<span className="confirm-text">
+											{isSuper
+												? "Удалить папку? Сертификаты перейдут в общую папку."
+												: "Удалить папку? Сертификаты из неё уйдут в общую папку, и вы перестанете их видеть."}
+										</span>
 										<button type="button" className="btn btn-danger btn-sm" onClick={handleDeleteFolder} disabled={folderBusy}>
 											{folderBusy ? "Удаляем…" : "Удалить папку"}
 										</button>
@@ -691,8 +715,20 @@ export default function RegistryPage() {
 								</>
 							) : (
 								<>
-									<p className="empty-title">{activeView === "root" ? "Все сертификаты разложены по папкам" : "Реестр пуст"}</p>
-									{activeView === "all" && <p>Добавьте первый сертификат через форму выше.</p>}
+									<p className="empty-title">
+										{activeView === "root"
+											? "Все сертификаты разложены по папкам"
+											: isSuper
+												? "Реестр пуст"
+												: "У вас пока нет сертификатов"}
+									</p>
+									{activeView === "all" && (
+										<p>
+											{cannotAdd
+												? "Создайте свою первую папку кнопкой + слева, затем добавьте сертификат."
+												: "Добавьте первый сертификат через форму выше."}
+										</p>
+									)}
 								</>
 							)}
 						</div>
@@ -814,6 +850,7 @@ export default function RegistryPage() {
 					currentFolderId={moveCurrentFolder}
 					groups={groups}
 					counts={counts}
+					allowRoot={isSuper}
 					busy={moveBusy}
 					error={moveError}
 					onMove={handleMove}

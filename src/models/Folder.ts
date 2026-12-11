@@ -1,6 +1,6 @@
 import mongoose, { Schema, Document, Model, Types } from "mongoose";
 
-/** Папка сотрудника. Сертификат без папки (folderId = null) лежит в «Без папки». */
+/** Папка сотрудника. Сертификат без папки (folderId = null) лежит в общей папке — её видит только суперадмин. */
 export interface IFolder extends Document {
 	name: string;
 	ownerId: Types.ObjectId;

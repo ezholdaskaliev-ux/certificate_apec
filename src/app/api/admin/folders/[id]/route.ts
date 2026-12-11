@@ -15,11 +15,10 @@ type Params = { params: Promise<{ id: string }> };
 
 /** Папку может менять её владелец или суперадминистратор */
 async function loadEditableFolder(id: string, session: AdminSession) {
-	const folder = await Folder.findById(id);
+	// Чужие папки для сотрудника «не существуют» — не раскрываем даже их наличие
+	const filter = session.role === "superadmin" ? { _id: id } : { _id: id, ownerId: session.adminId };
+	const folder = await Folder.findOne(filter);
 	if (!folder) return { error: jsonError("Папка не найдена.", 404) };
-	if (session.role !== "superadmin" && folder.ownerId.toString() !== session.adminId) {
-		return { error: jsonError("Изменять папку может только её владелец.", 403) };
-	}
 	return { folder };
 }
 
@@ -54,7 +53,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 	}
 }
 
-/** Удалить папку. Сертификаты из неё не удаляются, а переходят в «Без папки». */
+/** Удалить папку. Сертификаты из неё не удаляются, а переходят в общую папку (её видит суперадмин). */
 export async function DELETE(request: NextRequest, { params }: Params) {
 	const auth = await requireAdmin(request);
 	if ("response" in auth) return auth.response;
@@ -72,7 +71,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
 
 		const moved = await Certificate.updateMany({ folderId: id }, { $set: { folderId: null } });
 		await result.folder.deleteOne();
-		await audit(request, auth.session, "folder.delete", `«${result.folder.name}», сертификатов перенесено в «Без папки»: ${moved.modifiedCount}`);
+		await audit(request, auth.session, "folder.delete", `«${result.folder.name}», сертификатов перенесено в общую папку: ${moved.modifiedCount}`);
 		return NextResponse.json({ success: true, movedToRoot: moved.modifiedCount });
 	} catch (error) {
 		return serverError("admin/folders/delete", error);

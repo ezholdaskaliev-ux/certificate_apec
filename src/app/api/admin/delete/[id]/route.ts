@@ -4,6 +4,7 @@ import Certificate from "@/models/Certificate";
 import { requireAdmin } from "@/lib/auth";
 import { isRateLimited, RATE_LIMITS } from "@/lib/rateLimit";
 import { audit } from "@/lib/audit";
+import { visibleCertificatesFilter } from "@/lib/access";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -28,7 +29,7 @@ export async function DELETE(
 		}
 
 		await connectDB();
-		const deleted = await Certificate.findByIdAndDelete(id);
+		const deleted = await Certificate.findOneAndDelete({ _id: id, ...(await visibleCertificatesFilter(auth.session)) });
 		if (!deleted) {
 			return NextResponse.json({ error: "Запись не найдена." }, { status: 404 });
 		}
