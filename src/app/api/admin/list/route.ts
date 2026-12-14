@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
 		const [certs, folders, admins] = await Promise.all([
 			Certificate.find(certFilter)
 				.select("_id fullName certNumber maskedIIN issueDate createdAt folderId")
-				.sort({ createdAt: -1 })
+				.sort({ issueDate: -1, createdAt: -1 })
 				.lean<CertDoc[]>(),
 			Folder.find(folderFilter).select("_id name ownerId").sort({ name: 1 }).collation({ locale: "ru" }).lean<FolderDoc[]>(),
 			Admin.find(isSuper(session) ? {} : { _id: session.adminId })

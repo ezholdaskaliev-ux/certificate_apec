@@ -28,6 +28,13 @@ function formatDate(value?: string) {
 	return date.toLocaleDateString("ru-RU", { day: "2-digit", month: "2-digit", year: "numeric", timeZone: "UTC" });
 }
 
+/** Свежие даты выдачи сверху, старые внизу; при одинаковой дате — недавно добавленные выше */
+function byIssueDateDesc(a: Certificate, b: Certificate) {
+	const byIssue = Date.parse(b.issueDate) - Date.parse(a.issueDate);
+	if (byIssue) return byIssue;
+	return Date.parse(b.createdAt ?? "") - Date.parse(a.createdAt ?? "") || 0;
+}
+
 function todayISO() {
 	const d = new Date();
 	return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -115,7 +122,7 @@ export default function RegistryPage() {
 			setMe(result.data.me);
 			setAdmins(result.data.admins);
 			setFolders(result.data.folders);
-			setCerts(result.data.certificates);
+			setCerts([...result.data.certificates].sort(byIssueDateDesc));
 		});
 	}, [unauthorized, setMe]);
 
@@ -350,7 +357,14 @@ export default function RegistryPage() {
 		}
 
 		const added = result.data.certificate;
-		setCerts((prev) => [added, ...prev]);
+		setCerts((prev) => [added, ...prev].sort(byIssueDateDesc));
+		// Запись встаёт на место по дате выдачи; если со старой датой она ушла ниже
+		// «Показать ещё», раскрываем список до неё, чтобы подсветка была видна
+		const inView = [added, ...certs]
+			.filter((c) => activeView === "all" || c.folderId === (activeView === "root" ? null : activeView))
+			.sort(byIssueDateDesc);
+		const position = inView.findIndex((c) => c.id === added.id);
+		if (position >= visible) setVisible(Math.ceil((position + 1) / PAGE_SIZE) * PAGE_SIZE);
 		setHighlightId(added.id);
 		setQuery("");
 		const where = folderLabel(added.folderId);
